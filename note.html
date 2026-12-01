@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Note Mentor — sing or speak, get note-accurate feedback</title>
+<script defer src="https://cdn.jsdelivr.net/npm/@pollinations/ui@0.1.0-alpha.20/dist/connect.js"></script>
+<style>
+body{background:#0d0d14;color:#e8e8ee;font-family:system-ui,sans-serif;max-width:720px;margin:0 auto;padding:1rem}
+h1{font-size:1.35rem}h1 span{color:#9d7bff}
+.hint{color:#8b8b95;font-size:.9rem}
+polli-connect{display:block;margin:1rem 0}
+button{background:#9d7bff;color:#fff;border:0;border-radius:8px;padding:.6rem 1.2rem;font:inherit;font-weight:600;cursor:pointer;margin:.4rem .3rem 0 0}
+button:disabled{opacity:.5}
+.meter{margin-top:1rem;padding:1rem;background:#16161f;border-radius:10px}
+.row{display:flex;align-items:center;gap:.6rem;margin:.4rem 0}
+.bar{height:10px;border-radius:5px;background:#2a2a38;flex:1;overflow:hidden}
+.bar i{display:block;height:100%;background:#9d7bff;width:0%}
+.fb{margin-top:1rem;padding:.8rem;background:#16161f;border-radius:10px;font-size:.95rem;display:none;white-space:pre-wrap}
+.pitch{margin-top:.6rem;height:60px;background:#101018;border-radius:8px}
+.badge{margin-top:1.6rem;display:inline-block}
+small.h{color:#6a6a75}
+</style>
+</head>
+<body>
+<h1>Note <span>Mentor</span></h1>
+<p class="hint">Sing or speak a line — get note-accurate feedback: which notes you hit, which you missed, and a coach's tips. Pitch detection runs locally; coaching comes from Pollinations.</p>
+<polli-connect></polli-connect>
+<div class="meter">
+  <div class="row"><small class="h" style="width:110px">Volume</small><div class="bar"><i id="vol"></i></div></div>
+  <div class="row"><small class="h" style="width:110px">Pitch (A0–C8)</small><canvas class="pitch" id="pcv" height="60"></canvas></div>
+  <div class="row"><small class="h" style="width:110px">Steadiness</small><div class="bar"><i id="steady"></i></div></div>
+</div>
+<button id="rec">Start singing</button>
+<button id="coach" disabled>Get coach feedback</button>
+<div class="fb" id="fb"></div>
+<a class="badge" href="https://pollinations.ai/?ref=badge"><img src="https://raw.githubusercontent.com/pollinations/pollinations/main/packages/ui/src/brand/badge-made-with.svg" alt="Made with pollinations.ai"></a>
+<script>
+const $=s=>document.querySelector(s);
+const pc=document.querySelector('polli-connect');
+let ac=null,an=null,stream=null,recording=false;
+let pitchHist=[],volSum=0,volN=0,lastF=0,drifts=0;
+const NOTES=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+function f2n(f){if(!f||f<20)return null;const n=Math.round(12*Math.log2(f/440))+57;return n>=0?{n,lab:NOTES[(n%12+12)%12]+(Math.floor(n/12)+1)}:null}
+
+async function startRec(){
+  stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false}});
+  ac=ac||new (window.AudioContext||window.webkitAudioContext)();
+  const src=ac.createMediaStreamSource(stream);
+  an=ac.createAnalyser();an.fftSize=4096;src.connect(an);
+  recording=true;pitchHist=[];volSum=0;volN=0;drifts=0;lastF=0;
+  $('#rec').textContent='Recording… (5s)';$('#rec').disabled=true;
+  loop();
+  setTimeout(()=>{recording=false;stopRec();},5000);
+}
+
+function stopRec(){
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  $('#rec').textContent='Start singing';$('#rec').disabled=false;
+  $('#coach').disabled=false;
+}
+
+function loop(){
+  if(!recording)return;
+  const buf=new Float32Array(an.fftSize);an.getFloatTimeDomainData(buf);
+  // RMS volume
+  let s=0;for(const v of buf)s+=v*v;const rms=Math.sqrt(s/buf.length);
+  volSum+=rms;volN++;
+  $('#vol').style.width=Math.min(100,rms*400)+'%';
+  // autocorrelation pitch
+  const f=autoCor(buf,ac.sampleRate);
+  const note=f2n(f);
+  pitchHist.push(note?note.n:null);
+  if(note&&lastF&&Math.abs(f-lastF)/lastF>0.12)drifts++;
+  lastF=f||lastF;
+  drawPitch(note?note.n:null);
+  requestAnimationFrame(loop);
+}
+
+function autoCor(buf,sr){
+  const SIZE=buf.length;let rms=0;
+  for(const v of buf)rms+=v*v;rms=Math.sqrt(rms/SIZE);
+  if(rms<0.008)return null;
+  let r1=0,r2=SIZE-1,thres=0.2;
+  for(let i=0;i<SIZE/2;i++)if(Math.abs(buf[i])<thres){r1=i;break}
+  for(let j=1;j<SIZE/2;j++)if(Math.abs(buf[SIZE-j])<thres){r2=SIZE-j;break}
+  const b=buf.slice(r1,r2),c=new Array(b.length).fill(0);
+  for(let i=0;i<b.length;i++)for(let j=0;j<b.length-i;j++)c[i]+=b[j]*b[j+i];
+  let d=0;while(d<c.length-1&&c[d]>c[d+1])d++;
+  let max=-1,maxv=-1;for(let i=d;i<c.length;i++)if(c[i]>maxv){max=i;maxv=c[i]}
+  return maxv>0?sr/max:null;
+}
+
+function drawPitch(n){
+  const c=$('#pcv'),x=c.getContext('2d');
+  if(c.width!==c.clientWidth)c.width=c.clientWidth;
+  x.fillStyle='#101018';x.fillRect(0,0,c.width,60);
+  if(n==null)return;
+  const rel=Math.min(1,Math.max(0,(n-36)/(84-36)));
+  x.fillStyle='#9d7bff';x.fillRect(rel*(c.width-8),20,8,20);
+}
+
+async function coach(){
+  const hit=pitchHist.filter(Boolean),miss=pitchHist.length-hit.length;
+  const stead=hit.length?Math.round(100*hit.length/pitchHist.length):0;
+  const avgF=volN?(volSum/volN):0;
+  const seq=hit.slice(-24);
+  const names=[...new Set(seq.map(n=>f2n(440*Math.pow(2,(n-57)/12)).lab))];
+  const fb=$('#fb');fb.style.display='block';fb.textContent='Coach is listening to your numbers…';
+  try{
+    const key=pc&&pc.apiKey?'?key='+encodeURIComponent(pc.apiKey):'';
+    let out;
+    try{
+      const r=await fetch('https://gen.pollinations.ai/v1/chat/completions'+key,{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({model:'openai/gpt-5.4-nano',max_tokens:160,messages:[
+          {role:'system',content:'You are a warm vocal coach. Given stats, give: 1) one strength 2) one specific fix 3) a 10-min drill. Max 70 words, plain text.'},
+          {role:'user',content:`Steadiness ${stead}%. Notes hit: ${names.join(', ')||'few'}. Pitch drifts: ${drifts}. Avg loudness: ${avgF.toFixed(3)} rms. Missed frames: ${miss}.`}]})});
+      out=(await r.json()).choices[0].message.content;
+    }catch(e){
+      const r2=await fetch('https://text.pollinations.ai/openai?referrer=note-mentor',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({model:'openai-fast',max_tokens:160,messages:[
+          {role:'system',content:'You are a warm vocal coach. Given stats, give: 1) one strength 2) one specific fix 3) a 10-min drill. Max 70 words.'},
+          {role:'user',content:`Steadiness ${stead}%. Notes: ${names.join(', ')||'few'}. Drifts: ${drifts}. RMS: ${avgF.toFixed(3)}.`}]})});
+      out=(await r2.json()).choices[0].message.content;
+    }
+    fb.textContent='🎤 Coach: '+out.replace(/</g,'&lt;');
+  }catch(e){fb.textContent='Coach error: '+e.message}
+}
+$('#rec').onclick=startRec;
+$('#coach').onclick=coach;
+</script>
+</body>
+</html>
